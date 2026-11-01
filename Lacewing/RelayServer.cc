@@ -38,7 +38,6 @@ extern "C" {
 namespace lacewing
 {
 void serverpingtimertick(lacewing::timer timer);
-void serveractiontimertick(lacewing::timer timer);
 
 struct relayserverinternal
 {
@@ -48,7 +47,6 @@ struct relayserverinternal
 
 	relayserver &server;
 	timer pingtimer;
-	timer actiontimer;
 
 	relayserver::handler_connect		  handlerconnect;
 	relayserver::handler_disconnect		  handlerdisconnect;
@@ -62,8 +60,7 @@ struct relayserverinternal
 	relayserver::handler_nameset		  handlernameset;
 
 	relayserverinternal(relayserver &_server, pump pump) noexcept
-		: server(_server), pingtimer(lacewing::timer_new(pump, "relayserver ping timer")),
-		actiontimer(lacewing::timer_new(pump, "relayserver action timer"))
+		: server(_server), pingtimer(lacewing::timer_new(pump, "relayserver ping timer"))
 	{
 		handlerconnect			= 0;
 		handlerdisconnect		= 0;
@@ -80,13 +77,6 @@ struct relayserverinternal
 		numPendingConnectsPerIP = 2;
 
 		welcomemessage = std::string();
-
-		actiontimer->tag(this);
-		actiontimer->on_tick(serveractiontimertick);
-
-		// Every 100 ms, check for actions queued up, and run up to x of them
-		actionThreadMS = 100;
-		numActionsPerTick = 20;
 
 		pingtimer->tag(this);
 		pingtimer->on_tick(serverpingtimertick);
@@ -114,13 +104,9 @@ struct relayserverinternal
 	}
 	~relayserverinternal() noexcept
 	{
-		// There shouldn't be any contention here anyway; by the time relayserverinternal is destructed,
-		// all other threads reading from relayserver should be shut down.
-		auto serverMetaWriteLock = server.lock_meta.createWriteLock();
-		auto serverCliListWriteLock = server.lock_clientlist.createWriteLock();
-		auto serverChListWriteLock = server.lock_channellist.createWriteLock();
-		auto serverUDPWriteLock = server.lock_udp.createWriteLock();
-		auto actionWriteTimer = lock_queueaction.createWriteLock();
+		// Transport shutdown and command cancellation precede final destruction.
+		// Retained posted commands may release this internal state after the public
+		// server is gone, so cleanup must not access its locks or transports.
 
 		// TODO: Will this ever be non-empty?
 		for (auto& c : clients)
@@ -140,7 +126,6 @@ struct relayserverinternal
 		channels.clear();
 
 		lacewing::timer_delete(pingtimer);
-		lacewing::timer_delete(actiontimer);
 	}
 
 	IDPool clientids;
@@ -173,8 +158,6 @@ struct relayserverinternal
 	// How long, in ms, a connection can send no channel or peer messages, before it results in inactivity disconnect.
 	long maxInactivityMS;
 
-	long actionThreadMS;
-	std::size_t numActionsPerTick;
 
 	/** Lacewing server timer function for client pinging and inactivity tests.
 		@remarks There are three things this function does:
@@ -395,6 +378,8 @@ struct relayserverinternal
 	struct action {
 		enum class type {
 			disconnect,
+			connectresponse,
+			namesetresponse,
 			closechannelfinish,
 			joinchannelresponse,
 			leavechannelresponse,
@@ -407,32 +392,19 @@ struct relayserverinternal
 		std::shared_ptr<lacewing::relayserver::channel> ch;
 		std::shared_ptr<lacewing::relayserver::client> cli;
 		std::string reason;
+		std::string name;
 		lw_event event = NULL;
 	};
 
-	// handles actionqueue
-	mutable lacewing::readwritelock lock_queueaction;
-	std::thread::id actiontickerthreadid;
+	// Commands are scheduled by the network pump, not a second timer queue.
+	bool accepting_commands = true;
 
-	std::vector<action> actions;
-
-	// Internal usage only. Returns true if action was queued for action thread to run later. False if it should be run now, or was already run now.
-	bool queue_or_run_action(bool directCall, action::type typ, std::shared_ptr<lacewing::relayserver::channel>, std::shared_ptr<lacewing::relayserver::client>, std::string_view);
-	bool isactiontimerthread();
-	void actiontimertick()
-	{
-		if (actiontickerthreadid == std::thread::id())
-			actiontickerthreadid = std::this_thread::get_id();
-
-		auto actionLock = lock_queueaction.createWriteLock();
-		for (std::size_t i = 0, j = std::min<std::size_t>(numActionsPerTick, actions.size()); i < j; ++i) {
-			if (queue_or_run_action(true, actions[0].typ, actions[0].ch, actions[0].cli, actions[0].reason))
-				assert(1 == 0);
-			if (actions[0].event)
-				lw_event_signal(actions[0].event);
-			actions.erase(actions.cbegin());
-		}
-	}
+	// Returns true when posted, false when the caller should execute immediately.
+	// Off-pump unhost waits for the command; the network pump must remain running.
+	// No commands may be submitted concurrently with server destruction.
+	bool queue_or_run_action(bool wasDequeued, action::type,
+		std::shared_ptr<relayserver::channel>, std::shared_ptr<relayserver::client>, std::string_view,
+		std::string_view name = {});
 
 	// for debug
 	void makestrstrerror(std::stringstream &err)
@@ -734,10 +706,7 @@ bool relayserverinternal::tcpmessagehandler (void * tag, lw_ui8 type, const char
 	return clientPtr->server.client_messagehandler(*clientIt, type, std::string_view(message, size), false);
 }
 
-void serveractiontimertick(lacewing::timer timer)
-{
-	((relayserverinternal*)timer->tag())->actiontimertick();
-}
+
 void serverpingtimertick (lacewing::timer timer)
 {
 	((relayserverinternal *) timer->tag())->pingtimertick();
@@ -1276,7 +1245,8 @@ relayserver::relayserver(lacewing::pump pump) noexcept :
 	websocket->on_websocket_message (lacewing::handlerreceive);
 	websocket->on_websocket_disconnect (lacewing::handlerdisconnect);
 
-	auto s = new relayserverinternal(*this, pump);
+	command_owner = std::make_shared<relayserverinternal>(*this, pump);
+	auto s = command_owner.get();
 	internaltag = s;
 	socket->tag(s);
 	socket->relay_tag(s);
@@ -1309,7 +1279,8 @@ relayserver::~relayserver() noexcept
 	websocket->on_websocket_message(nullptr);
 
 	unhost();
-	delete ((relayserverinternal *) internaltag);
+	command_owner->accepting_commands = false;
+	command_owner.reset();
 
 	lacewing::server_delete(socket);
 	lacewing::udp_delete(udp);
@@ -1372,7 +1343,6 @@ void relayserver::host(lacewing::filter &_filter)
 
 	relayserverinternal * serverInternal = (relayserverinternal *)internaltag;
 	serverInternal->pingtimer->start(serverInternal->tcpPingMS);
-	serverInternal->actiontimer->start(serverInternal->actionThreadMS);
 }
 
 void relayserver::host_websocket(lw_ui16 portNonSecure, lw_ui16 portSecure)
@@ -1393,7 +1363,6 @@ void relayserver::host_websocket(lw_ui16 portNonSecure, lw_ui16 portSecure)
 
 	relayserverinternal* serverInternal = (relayserverinternal*)internaltag;
 	serverInternal->pingtimer->start(serverInternal->tcpPingMS);
-	serverInternal->actiontimer->start(serverInternal->actionThreadMS);
 }
 void relayserver::host_websocket(lacewing::filter& filterNonSecure, lacewing::filter& filterSecure)
 {
@@ -1413,7 +1382,6 @@ void relayserver::host_websocket(lacewing::filter& filterNonSecure, lacewing::fi
 
 	relayserverinternal* serverInternal = (relayserverinternal*)internaltag;
 	serverInternal->pingtimer->start(serverInternal->tcpPingMS);
-	serverInternal->actiontimer->start(serverInternal->actionThreadMS);
 }
 
 void relayserver::hole_punch(const char* ip, lw_ui16 local_port)
@@ -1473,10 +1441,7 @@ void relayserver::unhost()
 	// flash only points to regular server, so it has no client list itself
 	const bool isWebSocketActive = websocket->hosting() || websocket->hosting_secure();
 	if (!isWebSocketActive)
-	{
 		serverInternal->pingtimer->stop();
-		serverInternal->actiontimer->stop();
-	}
 
 	// This will drop all clients, by doing so drop all channels
 	// and both of those will free the IDs
@@ -1517,10 +1482,7 @@ void relayserver::unhost_websocket(bool insecure, bool secure)
 	// If we've got a different server up (and we're not about to unhost it here), then keep ping timer running
 	const bool isOtherHosting = socket->hosting() || (!insecure && websocket->hosting()) || (!secure && websocket->hosting_secure());
 	if (!isOtherHosting)
-	{
 		serverInternal->pingtimer->stop();
-		serverInternal->actiontimer->stop();
-	}
 
 	// We'll set the leavers all as readonly before closing channels, so peer leave messages aren't sent to leavers
 	// as the clients leave their channels
@@ -1803,46 +1765,37 @@ void relayserverinternal::channel_addclient(std::shared_ptr<relayserver::channel
 	client->channels.push_back(channel);
 }
 
-// Returns true if the current thread is the one being ticked by the lw_pump, as opposed to one taking an action
-bool relayserverinternal::isactiontimerthread() {
-	return std::this_thread::get_id() == actiontickerthreadid;
-}
 bool relayserverinternal::queue_or_run_action(bool wasDequeued, action::type act, std::shared_ptr<lacewing::relayserver::channel> ch,
-	std::shared_ptr<lacewing::relayserver::client> cli, std::string_view reason)
+	std::shared_ptr<lacewing::relayserver::client> cli, std::string_view reason, std::string_view name)
 {
-	// We're not the action-applying thread, so we have to wait to run this, to prevent server ticking thread + this thread clashing
-	// In single-threaded server scenarios, this should be false.
-	if (!isactiontimerthread())
+	if (!server.pmp->is_pump_thread())
 	{
-		auto aqWriteLock = lock_queueaction.createWriteLock();
-		// If unhosting, set up for blocking wait
-		lw_event evt = NULL;
-		if (act == action::type::unhost)
-			evt = lw_event_new();
-
-		actions.push_back(action{ act, ch, cli, std::string(reason), evt });
-
-		// We're unhosting; this is a blocking call, so we pause and wait for action applying thread to shut down everything.
-		// We don't want the main thread starting to read and write like usual and fight with action thread.
-		if (evt && actiontimer->started())
+		lw_event evt = act == action::type::unhost ? lw_event_new() : nullptr;
+		struct posted_action {
+			std::shared_ptr<relayserverinternal> owner;
+			action command;
+		};
+		server.pmp->post([](void* data) -> void* {
+			const std::unique_ptr<posted_action> posted((posted_action*)data);
+			if (posted->owner->accepting_commands)
+			{
+				posted->owner->queue_or_run_action(true, posted->command.typ,
+					posted->command.ch, posted->command.cli, posted->command.reason, posted->command.name);
+			}
+			if (posted->command.event)
+				lw_event_signal(posted->command.event);
+			return nullptr;
+		}, new posted_action{server.command_owner, action{act, ch, cli, std::string(reason), std::string(name), evt}});
+		if (evt)
 		{
-			aqWriteLock.lw_unlock();
 			lw_event_wait(evt, -1);
+			lw_event_delete(evt);
 		}
 		return true;
 	}
+	// A direct pump-thread caller executes its existing body. A posted command
+	// dispatches to that same body below, without posting again.
 
-	// else we're in action applying thread, woo.
-	//
-	// The way this action queue works is functions like client->disconnect don't disconnect, but queue_or_action in an if.
-	// If q or a returns false, then the disconnect continues and runs the actual disconnect code.
-	// If q or a returns true, that means it was queued, and the disconnect exits early.
-	//
-	// wasDequeued = true means this function was just dequeued from action thread, and it is now trying to run action,
-	// by calling q and a itself.
-	// wasDequeued = false at this point means disconnect() called q or a, so we skip the queue entirely,
-	// and return false to tell caller to run its thing now, because the action thread is this calling thread.
-	// If action thread is not this calling thread, then the above if handled it.
 	if (!wasDequeued)
 		return false;
 
@@ -1854,6 +1807,10 @@ bool relayserverinternal::queue_or_run_action(bool wasDequeued, action::type act
 		memcpy(&websocketReasonCode, reason.data(), sizeof(websocketReasonCode));
 		return cli->disconnect(cli, websocketReasonCode), false;
 	}
+	if (act == action::type::connectresponse)
+		return server.connect_response(cli, reason), false;
+	if (act == action::type::namesetresponse)
+		return server.nameset_response(cli, name, reason), false;
 	if (act == action::type::closechannelfinish)
 		return close_channel(ch), false;
 	if (act == action::type::joinchannelresponse)
@@ -3084,30 +3041,26 @@ std::shared_ptr<relayserver::client> relayserver::channel::channelmaster() const
 
 void relayserver::client::disconnect(std::shared_ptr<relayserver::client> cli, int websocketReasonCode)
 {
-	_readonly = true;
-
-	if (!server.isactiontimerthread())
+	if (cli == nullptr)
 	{
-		if (cli == nullptr)
-		{
-			const auto readLock = server.server.lock_clientlist.createReadLock();
-			const auto cliIt = std::find_if(server.clients.cbegin(), server.clients.cend(), [this](auto& a) {
-				return this == &*a;
-			});
-			// Underlying socket cleanup already removed the client
-			// TODO: This may only be possible for WebSocket based clients only, needs confirming,
-			// and also needs confirming after two-state rework
-			if (cliIt == server.clients.cend())
-				return;
-			cli = *cliIt;
-		}
-
-		if (server.queue_or_run_action(false, relayserverinternal::action::type::disconnect, nullptr, cli, std::string_view((char *)&websocketReasonCode, sizeof(int))))
+		const auto readLock = server.server.lock_clientlist.createReadLock();
+		const auto cliIt = std::find_if(server.clients.cbegin(), server.clients.cend(), [this](auto& a) {
+			return this == &*a;
+		});
+		// Underlying socket cleanup already removed the client
+		// TODO: This may only be possible for WebSocket based clients only, needs confirming,
+		// and also needs confirming after two-state rework
+		if (cliIt == server.clients.cend())
 			return;
+		cli = *cliIt;
 	}
-	assert(cli != nullptr);
+
+	if (server.queue_or_run_action(false, relayserverinternal::action::type::disconnect,
+		nullptr, cli, std::string_view((char*)&websocketReasonCode, sizeof(int))))
+		return;
 
 	lacewing::writelock clientWriteLock = lock.createWriteLock();
+	_readonly = true;
 	// Socket can be freed already
 	// TODO: review if this is websocket only as earlier todo, and after two-state rework
 	if (!socket)
@@ -3320,6 +3273,9 @@ void relayserver::connect_response(
 	std::shared_ptr<relayserver::client> client, std::string_view passedDenyReason)
 {
 	relayserverinternal &serverI = *(relayserverinternal *)this->internaltag;
+	if (serverI.queue_or_run_action(false, relayserverinternal::action::type::connectresponse,
+		nullptr, client, passedDenyReason))
+		return;
 
 	if (client->_readonly)
 		return;
@@ -3675,6 +3631,10 @@ void relayserver::clientmessage_permit(std::shared_ptr<relayserver::client> send
 void relayserver::nameset_response(std::shared_ptr<relayserver::client> client,
 	std::string_view newClientName, std::string_view passedDenyReason)
 {
+	auto &serverinternal = *(relayserverinternal *)internaltag;
+	if (serverinternal.queue_or_run_action(false, relayserverinternal::action::type::namesetresponse,
+		nullptr, client, passedDenyReason, newClientName))
+		return;
 	// LW_ESCALATION_NOTE
 	// lacewing::readlock clientReadLock = client->lock.createReadLock();
 	lacewing::writelock clientWriteLock = client->lock.createWriteLock();
@@ -3684,7 +3644,6 @@ void relayserver::nameset_response(std::shared_ptr<relayserver::client> client,
 	// We use an altered denyReason if there's newClientName problems.
 	char newDenyReason[250];
 	std::string_view denyReason = passedDenyReason;
-	auto &serverinternal = *(relayserverinternal *)internaltag;
 
 	if (newClientName.empty())
 	{

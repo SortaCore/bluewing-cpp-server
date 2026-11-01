@@ -2433,6 +2433,9 @@ struct relayserver
 	void closechannel_finish(std::shared_ptr<lacewing::relayserver::channel> channel);
 	void nameset_response(std::shared_ptr<lacewing::relayserver::client> client,
 		std::string_view newClientName, std::string_view denyReason);
+private:
+	friend relayserverinternal;
+	std::shared_ptr<relayserverinternal> command_owner;
 };
 //#pragma endregion
 
