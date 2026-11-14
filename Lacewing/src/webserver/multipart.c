@@ -179,6 +179,8 @@ static int on_header_value (multipart_parser * parser,
 		if (lwp_begins_with (header.value, "multipart"))
 		{
 			ctx->child = lwp_ws_multipart_new (ctx->ws, ctx->request, header.value);
+			if (!ctx->child)
+				return -1;
 
 			const char * name = lwp_nvhash_get (&ctx->disposition, "name", 0);
 
@@ -404,8 +406,11 @@ const multipart_parser_settings settings =
 lwp_ws_multipart lwp_ws_multipart_new (lw_ws ws, lw_ws_req request,
 										const char * content_type)
 {
-	const char* _boundary = strstr(content_type, "boundary=") + 9;
+	const char* _boundary = strstr(content_type, "boundary=");
 	if (!_boundary)
+		return 0;
+	_boundary += 9;
+	if (!*_boundary)
 		return 0;
 
 	lwp_ws_multipart ctx = (lwp_ws_multipart) calloc (sizeof (*ctx), 1);
@@ -430,6 +435,11 @@ lwp_ws_multipart lwp_ws_multipart_new (lw_ws ws, lw_ws_req request,
 	lwp_trace ("Creating parser with boundary: %s", boundary);
 
 	ctx->parser = multipart_parser_init (boundary, &settings);
+	if (!ctx->parser)
+	{
+		free (ctx);
+		return 0;
+	}
 	multipart_parser_set_data (ctx->parser, ctx);
 
 	ctx->parsing_headers = lw_true;
