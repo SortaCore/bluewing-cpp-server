@@ -399,9 +399,8 @@ int main(const int argcf, lw_char* argv[])
 	// Registering no handler will result in default OS handling behavior, which may be
 	// an instant app terminate, a terminate after dumping RAM to a file in a system folder,
 	// or letting program continue as normal.
-	// Returning from some signal handlers will result in the signal being called again
-	// with default handler, so CloseHandler stalls to allow main thread to exit cleanly
-	// when it can.
+	// Synchronous fatal signals use their default disposition: returning from a handler
+	// would retry the faulting instruction and prevent the event loop from exiting.
 	//
 	// All but SIGKILL and SIGSTOP can be intercepted.
 	struct sigaction act = { };
@@ -421,12 +420,6 @@ int main(const int argcf, lw_char* argv[])
 		// Returning from handler usually causes abort() to reset the handler to OS default and raise it again,
 		// which causes instant app close.
 		SIGABRT,
-
-		// These are caused by bad memory access (SIGSEGV), unaligned memory access (SIGBUS), or illegal CPU instructions (SIGILL).
-		// Returning from handler is likely going to crash the app and cause instant app close.
-		SIGILL,
-		SIGSEGV,
-		SIGBUS,
 
 		// SIGFPE is floating-point exception, e.g. dividing by zero, float overflow, etc. It can be ignored,
 		// although it leads the running code in undefined state, so we close down in response.
