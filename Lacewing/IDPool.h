@@ -136,6 +136,10 @@ public:
 			return true;
 		}
 
+		// Do not reserve unexpected IDs at the end of the range.
+		if (ID >= 0xFFFD)
+			return false;
+
 		// ID used but not a released ID, random user? we don't want a legit user trying to use that ID,
 		// so we have to block it out too
 		releasedIDs.emplace(ID, newReleaseTime);
@@ -145,13 +149,15 @@ public:
 		// If we don't set it, when the malicious entry expires, the releasedID of 0xFFFE is used.
 		// For now, our only possible fix is to set nextID anyway, and add fake entries so releasedIDs will find an entry
 		// earlier than nextID. This is not a great fix in terms of performance, but it's usable.
-		// Since nextID + 1 is checked against 0xFFFE, and 0xFFFF is invalid ID, we stop at 0xFFFD.
-		if (ID >= nextID && ID < 0xFFFD)
+		if (ID >= nextID)
 		{
 			for (lw_ui16 fakeID = nextID; fakeID < ID; ++fakeID)
 				releasedIDs.emplace(fakeID, decltype(safetyMargin)::zero());
-			always_log("Note: Unexpected ID %hu was used, causing reservation entries for IDs %hu to %hu.\n",
-				ID, nextID, ID);
+			if (ID > nextID)
+				always_log("Note: Unexpected ID %hu was used and blocked for 5 seconds; IDs %hu to %hu remain available.\n",
+					ID, nextID, static_cast<lw_ui16>(ID - 1));
+			else
+				always_log("Note: Unexpected ID %hu was used and blocked for 5 seconds.\n", ID);
 			nextID = static_cast<lw_ui16>(ID + 1);
 		}
 
