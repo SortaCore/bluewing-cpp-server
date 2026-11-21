@@ -1336,6 +1336,9 @@ void OnServerMessage(lacewing::relayserver &server, std::shared_ptr<lacewing::re
 	// * A client can request their remote IP (added in build 40 of bluewing-cpp-server)
 	//   "get my remote ip"
 	//   Reply is client's remote IPv4 "1.2.3.4" or IPv6 "[xx]".
+	// * A report of their own client statistics.
+	//   "get stats"
+	//   Reply includes msgs and bytes for last second, current second, highest seconds; LF-separated.
 	//
 	//
 	// A user is trusted if their IP matches IsIPTrusted().
@@ -1357,6 +1360,23 @@ void OnServerMessage(lacewing::relayserver &server, std::shared_ptr<lacewing::re
 		std::string msg = "IP: "s;
 		msg += senderclient->getaddress();
 		senderclient->send(0, msg);
+		return;
+	}
+	if (data == "get stats"sv)
+	{
+		std::stringstream stats;
+		const auto cd = ClientDataByClientPtr(senderclient);
+		if (cd == clientdata.cend())
+			stats << "No client data yet."sv;
+		else
+		{
+			const clientstats& cliData = **cd;
+			stats << "Stats:\r\n"sv
+				<< "Last second: "sv << cliData.lastSec.msg << " msgs, "sv << cliData.lastSec.bytes << " bytes.\r\n"sv
+				<< "Current on-going second: "sv << cliData.cur.msg << " msgs, "sv << cliData.cur.bytes << " bytes.\r\n"sv
+				<< "Highest second for either: "sv << cliData.highestSec.msg << " msgs, "sv << cliData.highestSec.bytes << " bytes."sv;
+		}
+		senderclient->send(0, stats.str(), 0);
 		return;
 	}
 
