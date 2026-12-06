@@ -322,7 +322,7 @@
     <ClInclude Include="Lacewing\src\refcount.h" />
     <ClInclude Include="Lacewing\src\stream.h" />
     <ClInclude Include="Lacewing\src\streamgraph.h" />
-    <ClInclude Include="Lacewing\src\unix\common.h" />
+    <ClInclude Include="Lacewing\src\unix\unix common.h" />
     <ClInclude Include="Lacewing\src\unix\eventpump.h" />
     <ClInclude Include="Lacewing\src\unix\eventqueue\eventqueue.h" />
     <ClInclude Include="Lacewing\src\unix\fdstream.h" />

@@ -23,7 +23,7 @@
 #include <sched.h>
 
 #ifdef __ANDROID__
-	#include "android config.h"
+	#include "../fusion/android config.h"
 
 	#ifndef __LP64__
 		#include <time64.h>
@@ -31,7 +31,7 @@
 	#include <android/log.h>
 #endif
 #ifdef __APPLE__
-	#include "ios config.h"
+	#include "../fusion/ios config.h"
 #endif
 
 #ifdef HAVE_SYS_TIMERFD_H
@@ -101,3 +101,6 @@ typedef int lwp_socket;
 #define lwp_snprintf snprintf
 #define lwp_fmt_size "%zd"
 
+#ifndef IN6_IS_ADDR_GLOBAL
+#define IN6_IS_ADDR_GLOBAL(a) ((((const uint32_t *) (a))[0] & htonl(0x70000000)) == htonl (0x20000000))
+#endif

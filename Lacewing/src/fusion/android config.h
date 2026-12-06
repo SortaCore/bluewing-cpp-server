@@ -12,6 +12,12 @@
 #if __ANDROID_API__ >= 19
 #define HAVE_SYS_TIMERFD_H
 #endif
+#if __ANDROID_API__ < 30
+#define HAVE_PTHREADS 1
+#if !__has_include(<pthread.h>)
+	#error pthread gone
+#endif
+#endif
 
 #define HAVE_DECL_PR_SET_NAME
 #define HAVE_DECL_TCP_CORK

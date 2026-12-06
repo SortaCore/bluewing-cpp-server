@@ -1,6 +1,7 @@
 #define ENABLE_CXX
 // #define ENABLE_SSL // define in project settings if using webserver https
 #define ENABLE_THREADS
+#define HAVE_PTHREADS 1
 
 //#define USE_EPOLL
 #define USE_KQUEUE

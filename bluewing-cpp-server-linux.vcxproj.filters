@@ -322,7 +322,7 @@
     <ClInclude Include="Lacewing\src\streamgraph.h">
       <Filter>Header Files\Lacewing\src</Filter>
     </ClInclude>
-    <ClInclude Include="Lacewing\src\unix\common.h">
+    <ClInclude Include="Lacewing\src\unix\unix common.h">
       <Filter>Header Files\Lacewing\src\unix</Filter>
     </ClInclude>
     <ClInclude Include="Lacewing\src\unix\eventpump.h">

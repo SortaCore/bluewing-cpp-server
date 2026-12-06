@@ -9,7 +9,7 @@
 */
 #pragma once
 #ifdef __ANDROID__
-#include "../android config.h"
+#include "../../fusion/android config.h"
 #endif
 
 #if defined(USE_EPOLL)

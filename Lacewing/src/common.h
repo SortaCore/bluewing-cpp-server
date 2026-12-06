@@ -74,16 +74,17 @@
 		typedef unsigned long lw_thread_id;
 		#define lw_thread_id_current() GetCurrentThreadId()
 		#define lw_thread_id_equal(a, b) ((a) == (b))
-	#elif __STDC_NO_THREADS__==0
-		#include <threads.h>
-		typedef thrd_t lw_thread_id;
-		#define lw_thread_id_current() thrd_current()
-		#define lw_thread_id_equal(a, b) thrd_equal((a), (b))
 	#elif HAVE_PTHREADS
 		#include <pthread.h>
 		typedef pthread_t lw_thread_id;
 		#define lw_thread_id_current() pthread_self()
 		#define lw_thread_id_equal(a, b) pthread_equal((a), (b))
+	// Android lies about having thread support, depending on NDK use; r30 has full C11 thread
+	#elif __STDC_NO_THREADS__==0
+		#include <threads.h>
+		typedef thrd_t lw_thread_id;
+		#define lw_thread_id_current() thrd_current()
+		#define lw_thread_id_equal(a, b) thrd_equal((a), (b))
 	#else
 		#error Threads enabled, but unknown threading model
 	#endif
@@ -192,7 +193,7 @@ void lwp_on_network_changed (lw_network_change_type how);
 #ifdef _WIN32
 	#include "windows/common.h"
 #else
-	#include "unix/common.h"
+	#include "unix/unix common.h"
 #endif
 
 #if defined(HAVE_MALLOC_H) || defined(_WIN32)
