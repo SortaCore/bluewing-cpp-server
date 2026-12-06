@@ -602,7 +602,7 @@ static lw_bool def_close (lw_stream _ctx, lw_bool immediate)
 		if (compat_CancelIoEx())
 			compat_CancelIoEx()(ctx->fd, &ctx->read_overlapped.overlapped);
 	}
-	
+
 	// Closing the handle causes abort events, so we're not good to delete yet
 	return lw_false;
 }

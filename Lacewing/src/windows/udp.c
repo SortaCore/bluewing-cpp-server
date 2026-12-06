@@ -646,7 +646,7 @@ void lw_udp_send (lw_udp ctx, lw_addr from, lw_ui32 ifidx, lw_addr to, const cha
 #ifdef _DEBUG
 			if (wsaSendMsg)
 			{
-				lw_error_addf(error, "Sending UDP from socket %i, local address \"%s\", addrlen %i, ifidx %u), to remote \"%s\" (addrlen %i)",
+				lw_error_addf(error, "Sending UDP from socket %i, local address \"%s\", addrlen %i, ifidx %u, to remote \"%s\" (addrlen %i)",
 					(int)ctx->socket,
 					lw_addr_tostring(from, addrstringflags),
 					from->info->ai_addrlen,
