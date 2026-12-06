@@ -1257,6 +1257,9 @@ lw_error lwp_send_icmp_unreachable(lwp_socket icmp, int proto, lw_addr local, lw
 	lw_i32 sent = (lw_i32)sendto(icmp, pkt, icmp_len, 0, (struct sockaddr*)remoteAsIPv4, sizeof(*remoteAsIPv4));
 	if (sent < 0) {
 		lw_error err = lw_error_new();
+		lw_error_addf(err, "IP \"%s\" len %i",
+			lw_addr_tostring(remote, lw_addr_tostring_flag_box_ipv6 | lw_addr_tostring_flag_unmap_ipv6),
+			(int)remote->info->ai_addrlen);
 #ifdef _WIN32
 		if (WSAGetLastError() == WSAEACCES)
 			lw_error_addf(err, "Forbidden to access; are you running as admin?", WSAGetLastError());
