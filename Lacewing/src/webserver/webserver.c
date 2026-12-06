@@ -120,6 +120,8 @@ lw_ws_websocket lwp_ws_websocket_new (lw_ws ws, lw_server_client socket,
 	ctx->local_close_code = ctx->remote_close_code = -1;
 
 	lwp_stream_init ((lw_stream) ctx, &def_websocketclient, ws->pump);
+	// Retry websocket input so pending partial frames stay in queue
+	lw_stream_retry ((lw_stream) ctx, lw_stream_retry_more_data);
 	return ctx;
 }
 
@@ -268,21 +270,21 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 	lw_ws_websocket client = (lw_ws_websocket) stream;
 	lw_ws webserver = client->client.ws;
 	const size_t originalSize = size;
-	char * unmaskedData = NULL;
 	const char * error = NULL;
 	static char error2[256];
 	lw_ui32 errorCode = 0;
-#define data_remove_prefix(i) data += i; size -= i;
+	size_t frames = 0;
+	char * unmaskedData = NULL;
 
+	/* The sink may be called again with the unconsumed suffix plus more data.
+	 * Keep the stream alive across application callbacks that can close it. */
+	lwp_retain (stream, "websocket sink");
 	// use a do loop so we can break out for errors
 	do {
 		// Minimum packet size - fin/opcode byte, mask + content len byte, 4-byte mask key
+		// This is not valid WebSocket, but split may be caused by TCP
 		if (size < 1 + 1 + 4)
-		{
-			error = "message too small to be valid";
-			errorCode = 1002; // 1002 = protocol error
 			break;
-		}
 
 		// The three reserved bits must be 0
 		if (data[0] & 0b01110000)
@@ -292,7 +294,7 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 			break;
 		}
 		// We expect all data in one packet, no continuation
-		if (data[0] & 0b1000000)
+		if (!(data[0] & 0b10000000))
 		{
 			error = "fin flag is not set; continuation not allowed";
 			errorCode = 1009;
@@ -333,15 +335,13 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 		// We don't expect user to send >65kb message via Bluewing, WebSocket or not.
 		// It's possible we could read it anyway if it's less than 4GB, but the
 		// Bluewing level ping timeout will make sending big packets dangerous anyway.
-		lw_i32 packetLen = data[1] & 0b01111111;
+		size_t packetLen = ((lw_ui8)data[1]) & 0b01111111, headerLen = 2;
 		if (packetLen == 127)
 		{
 			error = "message too big for Bluewing";
 			errorCode = 1009; // 1009 = message too big
 			break;
 		}
-
-		data_remove_prefix(2);
 		if (packetLen == 126)
 		{
 			// Control opcodes like close, ping etc, must be <= 125
@@ -353,21 +353,15 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 				break;
 			}
 
+			// Partial packet received, don't have the size yet
+			if (size < 4)
+				break;
+
+			packetLen = (size_t)(((lw_ui8)data[2]) << 8) | ((lw_ui8)data[3]);
+			headerLen += 2;
+
 			// Packet is too small to necessitate a 2-byte size
-			if (size < 2 + 4 + 126)
-			{
-				// Pretend we haven't read anything, so this header comes back, but with more data behind it
-				// This is necessary due to Firefox sending big WS packets as one network packet with just WS header,
-				// with next packet data.
-				// TODO: Performance: WebSocket large packet processing will be faster if we actually store the read part here, like MessageReader does.
-				return 0;
-			}
-
-			packetLen = ntohs(*(unsigned short*)&data[0]);
-			data_remove_prefix(sizeof(unsigned short));
-
-			// Packet is too small to necessitate a 2-byte size, or does not match size specified
-			if (packetLen < 126 || size < 4 + (size_t)packetLen)
+			if (packetLen < 126)
 			{
 				error = "message too small to be valid";
 				errorCode = 1002;
@@ -375,28 +369,41 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 			}
 		}
 
-		// Read mask; RFC says it is random, but doesn't prevent this being zero
-		lw_ui32 mask = *(lw_ui32*)data;
-		data_remove_prefix(sizeof(lw_ui32));
+		// Partial packet received, don't have the data yet
+		if (size < headerLen + 4 + packetLen)
+			break;
 
-		// Unmask the packet
-		unmaskedData = (char *)malloc(size);
-		if (unmaskedData == NULL)
+		if (++frames > 300)
+		{
+			error = "too many WebSocket frames in one receive";
+			errorCode = 1008;
+			break;
+		}
+
+		// Read mask; RFC says it is random, but doesn't prevent this being zero
+		const char * mask = data + headerLen;
+		const char * payload = mask + 4;
+		unmaskedData = (char *)malloc(packetLen ? packetLen : 1);
+		if (!unmaskedData)
 		{
 			error = "out of memory";
 			errorCode = 1002;
 			break;
 		}
-		for (size_t i = 0; i < size; ++i)
-			unmaskedData[i] = data[i] ^ ((char *)&mask)[i % 4];
+		// Unmask the packet
+		for (size_t i = 0; i < packetLen; ++i)
+			unmaskedData[i] = payload[i] ^ mask[i % 4];
+
+		data += headerLen + 4 + packetLen;
+		size -= headerLen + 4 + packetLen;
 
 		// If we've started a disconnect (!= -1), we'll ignore everything except an acknowledging close response.
 		// (if the client is dodgy and won't acknowledge, they'll get timed out anyway)
 		if (client->local_close_code == -1)
 		{
 			// Binary message - make sure there's content
-			if (opcode == 2 && size > 0)
-				webserver->on_websocket_message(client->server, client->client.socket, unmaskedData, size);
+			if (opcode == 2 && packetLen)
+				webserver->on_websocket_message(client->server, client->client.socket, unmaskedData, packetLen);
 			// WebSocket layer ping
 			// Bluewing doesn't actually use the WebSocket ping, because if the Fusion app crashes, the browser will keep the socket alive,
 			// responding to WebSocket pings, but the app will be unresponsive.
@@ -405,15 +412,23 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 			else if (opcode == 9)
 			{
 				error2[0] = (char)0b10001010; // fin + pong
-				error2[1] = (char)size; // msg size (no mask); note control frames like ping are hard-capped to < 125 bytes
-				memcpy(error2 + 2, unmaskedData, size);
-				lwp_stream_write((lw_stream)client->client.socket, error2, 2 + size, 0);
+				error2[1] = (char)packetLen; // msg size (no mask); note control frames like ping are hard-capped to < 125 bytes
+				memcpy(error2 + 2, unmaskedData, packetLen);
+				lwp_stream_write((lw_stream)client->client.socket, error2, 2 + packetLen, 0);
 			}
 			// WebSocket layer pong
 			else if (opcode == 10) {
 				lwp_trace("Got WebSocket ping response!");
 			}
 		}
+
+		// If message handler deleted
+		if (stream->flags & (lwp_stream_flag_dead | lwp_stream_flag_closing | lwp_stream_flag_closeASAP))
+		{
+			size = 0;
+			break;
+		}
+
 		// Close connection opcode - usually a 6-byte minimum message, but WebSocket spec allows
 		// an optional two-byte reason code, and optionally UTF-8 text, up to 123 bytes long.
 		// WebSocket expects the other end to reply with a close packet for a "clean" disconnect.
@@ -423,13 +438,13 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 			const char * reason = "(none given)";
 
 			// Close reason was specified, read it
-			if (size >= 2)
+			if (packetLen >= 2)
 			{
 				remote_code_reason = ntohs(*(lw_ui16*)unmaskedData);
 
 				// More data? Should be a UTF-8 close reason.
 				// (if it's not UTF-8, they're already closing the connection with this close packet)
-				if (size > 2 && lw_u8str_validate(&unmaskedData[2], size - 2))
+				if (packetLen > 2 && lw_u8str_validate(&unmaskedData[2], packetLen - 2))
 					reason = &unmaskedData[2];
 			}
 
@@ -445,11 +460,14 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 			// Log close reason; req_disconnect will send our WebSocket close packet, then close connection immediately
 			client->remote_close_code = (lw_i16)remote_code_reason;
 			lwp_ws_websocket_disconnect(client, 1000);
+			size = 0;
+			break;
 		}
-
 		free(unmaskedData);
-		return originalSize;
-	} while (lw_false);
+		unmaskedData = NULL;
+	} while (size);
+
+	free(unmaskedData);
 
 	// Protocol error - client is suspect, starts a WebSocket disconnect, and disconnect timeout
 	if (error != NULL)
@@ -462,9 +480,10 @@ static size_t websocket_sink_data (lw_stream stream, const char * data, size_t s
 			webserver->on_error(webserver, err);
 		lw_error_delete(err);
 		lwp_ws_websocket_disconnect(client, errorCode);
+		size = 0;
 	}
-	free(unmaskedData);
-	return originalSize;
+	lwp_release (stream, "websocket sink");
+	return originalSize - size;
 }
 
 static void start_timer (lw_ws ctx)
