@@ -2271,6 +2271,7 @@ struct relayserver
 
 		bool readonly() const;
 		bool istrusted() const;
+		void updateactivity();
 
 		// Internal use only!
 		client(relayserverinternal &server, lacewing::server_client socket) noexcept;

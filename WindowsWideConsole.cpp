@@ -1253,6 +1253,7 @@ void OnServerMessage(lacewing::relayserver &server, std::shared_ptr<lacewing::re
 {
 	(void)server;
 	serverstats.in.cur.AddMsg(data.size());
+	senderclient->updateactivity();
 
 	// If you want to log all incoming messages to console e.g. for debug, here is a way
 	if constexpr (false)

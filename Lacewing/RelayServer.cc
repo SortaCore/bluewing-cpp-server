@@ -3108,6 +3108,10 @@ bool relayserver::client::istrusted() const
 {
 	return trustedClient;
 }
+void relayserver::client::updateactivity()
+{
+	lastchannelorpeermessagetime = decltype(lastchannelorpeermessagetime)::clock::now();
+}
 
 std::vector<std::shared_ptr<lacewing::relayserver::channel>> & relayserver::client::getchannels()
 {
