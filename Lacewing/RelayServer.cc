@@ -529,7 +529,7 @@ void relayserverinternal::generic_handlerudpreceive(lacewing::udp udp, lacewing:
 				if (clientsocket->lockedUDPAddress)
 				{
 					// To prevent log slowing the server down, we don't report UDP impersonation.
-					#ifdef _lacewing_debug
+					#if defined(_lacewing_debug) || defined(COXSDK)
 					error error = error_new();
 					error->add("Dropping message");
 					error->add("locked = %s, ipv6 = %s, v4 mapped = %s", clientsocket->lockedUDPAddress ? "yes" : "no",

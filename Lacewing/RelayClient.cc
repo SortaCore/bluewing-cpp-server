@@ -365,6 +365,8 @@ namespace lacewing
 		if (!size)
 			return;
 
+		constexpr lw_addr_tostring_flags withport = (lw_addr_tostring_flags)(lw_addr_tostring_flag_box_ipv6 | lw_addr_tostring_flag_unmap_ipv6);
+
 		if (internal.netscanning)
 		{
 			// Data 0 should be server ping request, 11
@@ -382,7 +384,7 @@ namespace lacewing
 			if (verSplit == std::string_view::npos)
 			{
 				lacewing::error err = lacewing::error_new();
-				err->add("Couldn't interpret netscan response from \"%s\".", remote_addr->tostring());
+				err->add("Couldn't interpret netscan response from \"%s\".", remote_addr->tostring(withport));
 				internal.handler_error(internal.client, err);
 				lacewing::error_delete(err);
 				return;
@@ -399,7 +401,7 @@ namespace lacewing
 			if (!lw_u8str_validate(rply.serverVersion) || !lw_u8str_validate(rply.welcomeMessage))
 			{
 				lacewing::error err = lacewing::error_new();
-				err->add("Couldn't interpret netscan response from \"%s\", bad UTF-8.", remote_addr->tostring());
+				err->add("Couldn't interpret netscan response from \"%s\", bad UTF-8.", remote_addr->tostring(withport));
 				internal.handler_error(internal.client, err);
 				lacewing::error_delete(err);
 				return;
@@ -434,7 +436,7 @@ namespace lacewing
 				{
 					lacewing::error err = lacewing::error_new();
 					err->add("Dropping incoming UDP message from \"%s\", does not match expected \"%s\".",
-						remote_addr->tostring(), internal.udpremoteaddress->tostring());
+						remote_addr->tostring(withport), internal.udpremoteaddress->tostring(withport));
 					internal.handler_error(internal.client, err);
 					lacewing::error_delete(err);
 					return;
@@ -442,7 +444,7 @@ namespace lacewing
 			}
 
 			lw_log_if_debug("Setting UDP address from welcome: local \"%s\", remote \"%s\".\n",
-				local_addr->tostring(), remote_addr->tostring());
+				local_addr->tostring(withport), remote_addr->tostring(withport));
 
 			// We always copy address even when it matches, as it'll copy port,
 			// which isn't part of address compare
@@ -459,7 +461,7 @@ namespace lacewing
 			{
 				lacewing::error err = lacewing::error_new();
 				err->add("Dropping incoming UDP message from \"%s\", does not match expected \"%s\".",
-					remote_addr->tostring(), internal.udpremoteaddress->tostring());
+					remote_addr->tostring(withport), internal.udpremoteaddress->tostring(withport));
 				internal.handler_error(internal.client, err);
 				lacewing::error_delete(err);
 				return;
@@ -468,7 +470,7 @@ namespace lacewing
 			{
 				lacewing::error err = lacewing::error_new();
 				err->add("Dropping incoming UDP message from \"%s\", local address changed; \"%s\" does not match expected \"%s\".",
-					remote_addr->tostring(), local_addr->tostring(), internal.udplocaladdress->tostring());
+					remote_addr->tostring(withport), local_addr->tostring(withport), internal.udplocaladdress->tostring(withport));
 				internal.handler_error(internal.client, err);
 				lacewing::error_delete(err);
 				return;
