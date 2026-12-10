@@ -574,6 +574,7 @@ void relayserverinternal::generic_handlerudpreceive(lacewing::udp udp, lacewing:
 				clientsocket->udplocaladdress = lacewing::address_new(local_address);
 				clientsocket->ifidx = ifidx;
 				clientsocket->udpremoteaddress = lacewing::address_new(remote_address);
+				clientsocket->udpremoteaddress->port(remote_address->port());
 				clientsocket->lockedUDPAddress = true;
 #ifdef _DEBUG
 				// faulty clients can use ID 0xFFFF and 0x0000
